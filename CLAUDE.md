@@ -20,12 +20,13 @@ There is no linter or formatter configured. Manual testing means copying the fil
 ## Architecture
 
 - [__init__.py](__init__.py) is the Anki entry point: it registers a "Vocab Miner" action under the Tools menu that opens `VocabMinerDialog`.
+- [providers.py](providers.py) is the developer-only provider registry (`PROVIDERS`): endpoint, API version, max tokens, timeout, model list and default model per provider. It is not exposed in `config.json`; users only store `<provider>_model` (empty string = registry default). To update models, edit this file.
 - [vocab_miner.py](vocab_miner.py) holds everything else, in one file:
   - `get_config` / `save_config` wrap `mw.addonManager`. Defaults live in `get_config()`, and [config.example.json](config.example.json) must stay in sync with them (it is what ships in the zip).
   - `AIWorker(QThread)` runs the HTTP call off the UI thread (raw `urllib.request`, no SDKs) and reports through `result` / `error` signals. `mode="full"` generates everything; any other mode only produces a new sentence plus breakdown. Providers are dispatched in `_call_ai`; anything that is not `claude` or `gemini` falls through to OpenAI. Both generators ask the model for JSON only, strip markdown fences, extract the outermost `{...}`, and on a parse failure retry once with a correction prompt before raising.
   - `VocabMinerDialog(QDialog)` is a two-tab UI (miner and settings). It keeps a per-session LRU cache keyed by `(word.lower(), provider)`, builds the Front/Back HTML (target word as `<b><u>`, `[sound:...]` tag on Front), checks for duplicates in the deck, and writes the note through `mw.col`.
   - TTS: `_ensure_gtts` pip-installs `gtts` at runtime into a `vendor/` folder next to the plugin and prepends it to `sys.path`. Audio is saved to Anki's media folder as `vocabminer_<word>.mp3`. Preview playback uses macOS `afplay`.
-- Adding a provider means touching several places: `AIWorker._call_ai` and a new `_call_<provider>`, the settings tab UI, `_get_active_key`, `get_config`, the status label map in `_generate`, and `config.example.json`.
+- Adding a provider means: a `ProviderSpec` in `providers.py`, a `_call_<provider>` and a branch in `AIWorker._call_ai`, `<provider>_key`/`<provider>_model` in `get_config`, and `config.example.json`. The settings tab and labels are generated from `PROVIDERS`.
 
 ## Testing
 
@@ -33,6 +34,6 @@ There is no linter or formatter configured. Manual testing means copying the fil
 
 ## Release / packaging
 
-- `vocab_miner.zip` is committed. `build.sh` packs only `vocab_miner.py`, `__init__.py`, `manifest.json`, and `config.example.json` (renamed to `config.json`), so the zip never contains API keys. Regenerate and commit it for each release (commit history uses "chore: regenerate vocab_miner.zip for vX.Y.Z").
+- `vocab_miner.zip` is committed. `build.sh` packs only `vocab_miner.py`, `providers.py`, `__init__.py`, `manifest.json`, and `config.example.json` (renamed to `config.json`), so the zip never contains API keys. Regenerate and commit it for each release (commit history uses "chore: regenerate vocab_miner.zip for vX.Y.Z").
 - The local `config.json` is gitignored because it holds API keys. Never commit it, and never use it as the source for the zip.
 - CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs the tests on every push and on PRs to `main`. The default branch is `main`.
