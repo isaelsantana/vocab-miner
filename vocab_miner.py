@@ -33,6 +33,9 @@ def get_config():
         "claude_key":   cfg.get("claude_key", ""),
         "openai_key":   cfg.get("openai_key", ""),
         "gemini_key":   cfg.get("gemini_key", ""),
+        "claude_model": cfg.get("claude_model", ""),
+        "openai_model": cfg.get("openai_model", ""),
+        "gemini_model": cfg.get("gemini_model", ""),
         "deck_name":    cfg.get("deck_name", "Default"),
         "note_type":    cfg.get("note_type", "Basic"),
         "field_front":  cfg.get("field_front", "Front"),
@@ -43,6 +46,22 @@ def get_config():
 
 def save_config(data: dict):
     mw.addonManager.writeConfig(__name__, data)
+
+
+def _default_entry_text(spec) -> str:
+    return f"Default ({spec.default_model})"
+
+
+def model_from_text(provider: str, text: str) -> str:
+    """Map the model combo's text to the value stored in config ("" = default)."""
+    spec = _prov.get_provider(provider)
+    text = (text or "").strip()
+    if not text or text == _default_entry_text(spec):
+        return ""
+    for m in spec.models:
+        if text == m.label:
+            return m.id
+    return text
 
 
 # ─── AI Worker ────────────────────────────────────────────────────────────────
@@ -336,44 +355,32 @@ class VocabMinerDialog(QDialog):
         provider_group = QGroupBox("AI Provider")
         provider_form = QFormLayout(provider_group)
         self.cfg_provider = QComboBox()
-        self.cfg_provider.addItem("Claude (Anthropic)", "claude")
-        self.cfg_provider.addItem("ChatGPT (OpenAI)", "openai")
-        self.cfg_provider.addItem("Gemini (Google)", "gemini")
+        for spec in _prov.PROVIDERS.values():
+            self.cfg_provider.addItem(spec.label, spec.key)
         provider_form.addRow("Provider:", self.cfg_provider)
         layout.addWidget(provider_group)
 
-        claude_group = QGroupBox("Claude API Key")
-        claude_form = QFormLayout(claude_group)
-        self.cfg_claude_key = QLineEdit()
-        self.cfg_claude_key.setEchoMode(QLineEdit.EchoMode.Password)
-        self.cfg_claude_key.setPlaceholderText("sk-ant-...")
-        claude_form.addRow("API Key:", self.cfg_claude_key)
-        lbl_claude = QLabel('<a href="https://console.anthropic.com/settings/keys">console.anthropic.com</a>')
-        lbl_claude.setOpenExternalLinks(True)
-        claude_form.addRow("", lbl_claude)
-        layout.addWidget(claude_group)
-
-        openai_group = QGroupBox("ChatGPT API Key (OpenAI)")
-        openai_form = QFormLayout(openai_group)
-        self.cfg_openai_key = QLineEdit()
-        self.cfg_openai_key.setEchoMode(QLineEdit.EchoMode.Password)
-        self.cfg_openai_key.setPlaceholderText("sk-...")
-        openai_form.addRow("API Key:", self.cfg_openai_key)
-        lbl_openai = QLabel('<a href="https://platform.openai.com/api-keys">platform.openai.com</a>')
-        lbl_openai.setOpenExternalLinks(True)
-        openai_form.addRow("", lbl_openai)
-        layout.addWidget(openai_group)
-
-        gemini_group = QGroupBox("Gemini API Key (Google)")
-        gemini_form = QFormLayout(gemini_group)
-        self.cfg_gemini_key = QLineEdit()
-        self.cfg_gemini_key.setEchoMode(QLineEdit.EchoMode.Password)
-        self.cfg_gemini_key.setPlaceholderText("AIza...")
-        gemini_form.addRow("API Key:", self.cfg_gemini_key)
-        lbl_gemini = QLabel('<a href="https://aistudio.google.com/app/apikey">aistudio.google.com</a>')
-        lbl_gemini.setOpenExternalLinks(True)
-        gemini_form.addRow("", lbl_gemini)
-        layout.addWidget(gemini_group)
+        self.cfg_keys = {}
+        self.cfg_models = {}
+        for spec in _prov.PROVIDERS.values():
+            group = QGroupBox(f"{spec.label} API Key")
+            form = QFormLayout(group)
+            key_edit = QLineEdit()
+            key_edit.setEchoMode(QLineEdit.EchoMode.Password)
+            key_edit.setPlaceholderText(spec.key_placeholder)
+            form.addRow("API Key:", key_edit)
+            model_combo = QComboBox()
+            model_combo.setEditable(True)
+            model_combo.addItem(_default_entry_text(spec), "")
+            for m in spec.models:
+                model_combo.addItem(m.label, m.id)
+            form.addRow("Model:", model_combo)
+            link = QLabel(f'<a href="{spec.key_url}">{spec.key_url.split("/")[2]}</a>')
+            link.setOpenExternalLinks(True)
+            form.addRow("", link)
+            layout.addWidget(group)
+            self.cfg_keys[spec.key] = key_edit
+            self.cfg_models[spec.key] = model_combo
 
         anki_group = QGroupBox("Anki")
         anki_form = QFormLayout(anki_group)
@@ -417,9 +424,15 @@ class VocabMinerDialog(QDialog):
         idx = self.cfg_provider.findData(cfg["provider"])
         if idx >= 0:
             self.cfg_provider.setCurrentIndex(idx)
-        self.cfg_claude_key.setText(cfg["claude_key"])
-        self.cfg_openai_key.setText(cfg["openai_key"])
-        self.cfg_gemini_key.setText(cfg["gemini_key"])
+        for pkey in _prov.PROVIDERS:
+            self.cfg_keys[pkey].setText(cfg[f"{pkey}_key"])
+            combo = self.cfg_models[pkey]
+            saved = cfg[f"{pkey}_model"].strip()
+            midx = combo.findData(saved)
+            if midx >= 0:
+                combo.setCurrentIndex(midx)
+            else:
+                combo.setEditText(saved)  # custom model id
         self.cfg_deck.setText(cfg["deck_name"])
         self.cfg_note_type.setText(cfg["note_type"])
         self.cfg_field_front.setText(cfg["field_front"])
@@ -430,11 +443,14 @@ class VocabMinerDialog(QDialog):
             self.cfg_tts_tld.setCurrentIndex(idx)
 
     def _save_settings(self):
+        provider_fields = {}
+        for pkey in _prov.PROVIDERS:
+            provider_fields[f"{pkey}_key"] = self.cfg_keys[pkey].text().strip()
+            provider_fields[f"{pkey}_model"] = model_from_text(
+                pkey, self.cfg_models[pkey].currentText())
         save_config({
             "provider":    self.cfg_provider.currentData(),
-            "claude_key":  self.cfg_claude_key.text().strip(),
-            "openai_key":  self.cfg_openai_key.text().strip(),
-            "gemini_key":  self.cfg_gemini_key.text().strip(),
+            **provider_fields,
             "deck_name":   self.cfg_deck.text().strip(),
             "note_type":   self.cfg_note_type.text().strip(),
             "field_front": self.cfg_field_front.text().strip(),
@@ -446,13 +462,14 @@ class VocabMinerDialog(QDialog):
 
     def _get_active_key(self):
         provider = self.cfg_provider.currentData()
-        if provider == "claude":
-            key = self.cfg_claude_key.text().strip() or get_config()["claude_key"]
-        elif provider == "gemini":
-            key = self.cfg_gemini_key.text().strip() or get_config()["gemini_key"]
-        else:
-            key = self.cfg_openai_key.text().strip() or get_config()["openai_key"]
+        pkey = _prov.get_provider(provider).key
+        key = self.cfg_keys[pkey].text().strip() or get_config()[f"{pkey}_key"]
         return provider, key
+
+    def _get_active_model(self) -> str:
+        provider = self.cfg_provider.currentData()
+        pkey = _prov.get_provider(provider).key
+        return model_from_text(pkey, self.cfg_models[pkey].currentText())
 
     def _cache_get(self, word, provider):
         key = (word.lower().strip(), provider)
@@ -504,11 +521,11 @@ class VocabMinerDialog(QDialog):
 
         self._set_busy(True)
         self.lbl_word.setText(word)
-        provider_label = {"claude": "Claude", "openai": "ChatGPT", "gemini": "Gemini"}.get(provider, provider)
+        provider_label = _prov.get_provider(provider).label
         self.lbl_status.setText(f"Generating via {provider_label}...")
         self.btn_reset.setVisible(False)
 
-        self.worker = AIWorker(word, provider, api_key, mode="full")
+        self.worker = AIWorker(word, provider, api_key, mode="full", model=self._get_active_model())
         self.worker.result.connect(self._on_generated)
         self.worker.error.connect(self._on_error)
         self.worker.start()
@@ -531,7 +548,7 @@ class VocabMinerDialog(QDialog):
         self._set_busy(False)
         self.lbl_status.setText("Error")
         provider, key = self._get_active_key()
-        provider_label = {"claude": "Claude", "openai": "ChatGPT", "gemini": "Gemini"}.get(provider, provider)
+        provider_label = _prov.get_provider(provider).label
         key_preview = (key[:8] + "...") if key else "(no key set)"
         QMessageBox.critical(self, "Error",
             f"Provider: {provider_label}\nKey: {key_preview}\n\nError: {msg}\n\n"
@@ -546,7 +563,8 @@ class VocabMinerDialog(QDialog):
         current = self.txt_sentence.toPlainText()
         self._set_busy(True)
         self.lbl_status.setText("Regenerating sentence...")
-        self.worker = AIWorker(word, provider, api_key, mode="regen", current_sentence=current)
+        self.worker = AIWorker(word, provider, api_key, mode="regen", current_sentence=current,
+                         model=self._get_active_model())
         self.worker.result.connect(self._on_sentence_regenerated)
         self.worker.error.connect(self._on_error)
         self.worker.start()

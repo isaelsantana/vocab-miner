@@ -16,7 +16,8 @@ from unittest.mock import MagicMock, patch
 import pathlib
 sys.path.insert(0, str(pathlib.Path(__file__).parent.parent))
 
-from vocab_miner import AIWorker, VocabMinerDialog  # noqa: E402
+import vocab_miner  # noqa: E402
+from vocab_miner import AIWorker, VocabMinerDialog, get_config, model_from_text  # noqa: E402
 
 
 # ─── Helpers ──────────────────────────────────────────────────────────────────
@@ -357,3 +358,40 @@ class TestCache(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# ─── Config: model keys ───────────────────────────────────────────────────────
+
+class TestConfig(unittest.TestCase):
+
+    def _cfg(self, stored):
+        vocab_miner.mw.addonManager.getConfig.return_value = stored
+        return get_config()
+
+    def test_model_keys_default_to_empty_string(self):
+        cfg = self._cfg({})
+        self.assertEqual((cfg["claude_model"], cfg["openai_model"], cfg["gemini_model"]), ("", "", ""))
+
+    def test_saved_model_is_returned(self):
+        self.assertEqual(self._cfg({"openai_model": "gpt-x"})["openai_model"], "gpt-x")
+
+    def test_legacy_config_without_model_keys_still_loads(self):
+        cfg = self._cfg({"provider": "claude", "claude_key": "k"})
+        self.assertEqual(cfg["claude_model"], "")
+
+
+# ─── Settings: combo text -> stored model ─────────────────────────────────────
+
+class TestModelFromText(unittest.TestCase):
+
+    def test_blank_is_default(self):
+        self.assertEqual(model_from_text("openai", "   "), "")
+
+    def test_default_entry_text_is_default(self):
+        self.assertEqual(model_from_text("openai", "Default (gpt-4o-mini)"), "")
+
+    def test_listed_label_maps_to_id(self):
+        self.assertEqual(model_from_text("openai", "GPT-4o"), "gpt-4o")
+
+    def test_custom_text_kept_stripped(self):
+        self.assertEqual(model_from_text("claude", " my-model "), "my-model")
