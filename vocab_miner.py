@@ -18,6 +18,11 @@ from aqt.qt import (
     QTextBrowser, QSplitter
 )
 
+try:
+    from . import providers as _prov
+except ImportError:  # running outside the Anki package (pytest)
+    import providers as _prov
+
 
 # ─── Config ───────────────────────────────────────────────────────────────────
 
@@ -46,10 +51,12 @@ class AIWorker(QThread):
     result = pyqtSignal(dict)
     error  = pyqtSignal(str)
 
-    def __init__(self, word, provider, api_key, mode="full", current_sentence=""):
+    def __init__(self, word, provider, api_key, mode="full", current_sentence="", model=""):
         super().__init__()
         self.word = word
         self.provider = provider
+        self.spec = _prov.get_provider(provider)
+        self.model = _prov.resolve_model(provider, model)
         self.api_key = api_key
         self.mode = mode
         self.current_sentence = current_sentence
@@ -73,23 +80,23 @@ class AIWorker(QThread):
 
     def _call_claude(self, prompt, system=""):
         body = {
-            "model": "claude-sonnet-4-20250514",
-            "max_tokens": 600,
+            "model": self.model,
+            "max_tokens": self.spec.max_tokens,
             "messages": [{"role": "user", "content": prompt}]
         }
         if system:
             body["system"] = system
         req = urllib.request.Request(
-            "https://api.anthropic.com/v1/messages",
+            self.spec.endpoint,
             data=json.dumps(body).encode(),
             headers={
                 "Content-Type": "application/json",
                 "x-api-key": self.api_key,
-                "anthropic-version": "2023-06-01",
+                "anthropic-version": self.spec.api_version,
             },
             method="POST"
         )
-        with urllib.request.urlopen(req, timeout=30) as resp:
+        with urllib.request.urlopen(req, timeout=self.spec.timeout) as resp:
             data = json.loads(resp.read())
             if "error" in data:
                 raise Exception(data["error"].get("message", str(data["error"])))
@@ -98,18 +105,18 @@ class AIWorker(QThread):
     def _call_gemini(self, prompt, system=""):
         body = {
             "contents": [{"parts": [{"text": prompt}]}],
-            "generationConfig": {"maxOutputTokens": 600},
+            "generationConfig": {"maxOutputTokens": self.spec.max_tokens},
         }
         if system:
             body["system_instruction"] = {"parts": [{"text": system}]}
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key={self.api_key}"
+        url = f"{_prov.build_endpoint(self.spec, self.model)}?key={self.api_key}"
         req = urllib.request.Request(
             url,
             data=json.dumps(body).encode(),
             headers={"Content-Type": "application/json"},
             method="POST"
         )
-        with urllib.request.urlopen(req, timeout=30) as resp:
+        with urllib.request.urlopen(req, timeout=self.spec.timeout) as resp:
             data = json.loads(resp.read())
             if "error" in data:
                 raise Exception(data["error"].get("message", str(data["error"])))
@@ -121,12 +128,12 @@ class AIWorker(QThread):
             messages.append({"role": "system", "content": system})
         messages.append({"role": "user", "content": prompt})
         body = {
-            "model": "gpt-4o-mini",
-            "max_tokens": 600,
+            "model": self.model,
+            "max_tokens": self.spec.max_tokens,
             "messages": messages
         }
         req = urllib.request.Request(
-            "https://api.openai.com/v1/chat/completions",
+            self.spec.endpoint,
             data=json.dumps(body).encode(),
             headers={
                 "Content-Type": "application/json",
@@ -134,7 +141,7 @@ class AIWorker(QThread):
             },
             method="POST"
         )
-        with urllib.request.urlopen(req, timeout=30) as resp:
+        with urllib.request.urlopen(req, timeout=self.spec.timeout) as resp:
             data = json.loads(resp.read())
             if "error" in data:
                 raise Exception(data["error"].get("message", str(data["error"])))

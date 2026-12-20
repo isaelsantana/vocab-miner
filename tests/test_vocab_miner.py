@@ -22,9 +22,9 @@ from vocab_miner import AIWorker, VocabMinerDialog  # noqa: E402
 # ─── Helpers ──────────────────────────────────────────────────────────────────
 
 def _make_worker(word="ephemeral", provider="claude", api_key="sk-test",
-                 mode="full", current_sentence=""):
+                 mode="full", current_sentence="", model=""):
     """Create an AIWorker without starting the thread."""
-    return AIWorker(word, provider, api_key, mode, current_sentence)
+    return AIWorker(word, provider, api_key, mode, current_sentence, model=model)
 
 
 def _fake_response(payload: dict):
@@ -224,6 +224,45 @@ class TestCallOpenAI(unittest.TestCase):
         body = json.loads(mock_url.call_args[0][0].data)
         self.assertEqual(len(body["messages"]), 1)
         self.assertEqual(body["messages"][0]["role"], "user")
+
+
+# ─── AIWorker: model selection ────────────────────────────────────────────────
+
+class TestModelSelection(unittest.TestCase):
+
+    def _sent(self, provider, call, payload, model="", **kw):
+        worker = _make_worker(provider=provider, model=model, **kw)
+        with patch("urllib.request.urlopen", return_value=_fake_response(payload)) as m:
+            getattr(worker, call)("prompt")
+        return m.call_args[0][0]
+
+    CLAUDE = {"content": [{"text": "ok"}]}
+    OPENAI = {"choices": [{"message": {"content": "ok"}}]}
+    GEMINI = {"candidates": [{"content": {"parts": [{"text": "ok"}]}}]}
+
+    def test_claude_default_model_sent(self):
+        req = self._sent("claude", "_call_claude", self.CLAUDE)
+        self.assertEqual(json.loads(req.data)["model"], "claude-sonnet-4-20250514")
+
+    def test_claude_custom_model_sent(self):
+        req = self._sent("claude", "_call_claude", self.CLAUDE, model="claude-x")
+        self.assertEqual(json.loads(req.data)["model"], "claude-x")
+
+    def test_openai_custom_model_sent(self):
+        req = self._sent("openai", "_call_openai", self.OPENAI, model="gpt-x")
+        self.assertEqual(json.loads(req.data)["model"], "gpt-x")
+
+    def test_gemini_model_in_url(self):
+        req = self._sent("gemini", "_call_gemini", self.GEMINI, model="gemini-x")
+        self.assertIn("/models/gemini-x:generateContent", req.full_url)
+
+    def test_gemini_model_is_url_quoted(self):
+        req = self._sent("gemini", "_call_gemini", self.GEMINI, model="a/b")
+        self.assertIn("/models/a%2Fb:generateContent", req.full_url)
+
+    def test_empty_model_uses_default(self):
+        req = self._sent("openai", "_call_openai", self.OPENAI, model="  ")
+        self.assertEqual(json.loads(req.data)["model"], "gpt-4o-mini")
 
 
 # ─── AIWorker: provider routing ───────────────────────────────────────────────
