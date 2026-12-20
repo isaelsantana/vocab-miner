@@ -35,5 +35,6 @@ There is no linter or formatter configured. Manual testing means copying the fil
 ## Release / packaging
 
 - `vocab_miner.zip` is committed. `build.sh` packs only `vocab_miner.py`, `providers.py`, `__init__.py`, `manifest.json`, and `config.example.json` (renamed to `config.json`), so the zip never contains API keys. Regenerate and commit it for each release (commit history uses "chore: regenerate vocab_miner.zip for vX.Y.Z").
+- To release: merge to `main`, then `./release.sh X.Y.Z` (tests, rebuild zip, commit, tag `vX.Y.Z`) and `git push origin main vX.Y.Z`. The tag push triggers [release.yml](.github/workflows/release.yml), which publishes a GitHub Release with the zip attached.
 - The local `config.json` is gitignored because it holds API keys. Never commit it, and never use it as the source for the zip.
 - CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs the tests on every push and on PRs to `main`. The default branch is `main`.
